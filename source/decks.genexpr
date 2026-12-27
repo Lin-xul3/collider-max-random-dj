@@ -1,0 +1,143 @@
+// DECKS  -  two record players that cannot lose the beat.
+//
+// There is one clock, counted in beats. The place of the needle is a function of that clock: position = offset + (beat - start) * samples per beat.
+// So two records are always in step, whatever the tempo does. Scratches, rolls, reverse, back-spins are other functions of the same clock;
+// underneath them the record keeps running (slip mode), and when a move ends the music is where it would have been.
+//
+//   buffer~ co_a, co_b   the two records          buffer~ co_ctl   orders from collider.js (list below)          buffer~ co_tap   what the picture sees
+//
+// co_ctl, deck d at d * 40:   0 on | 1 samples per beat | 2 offset of beat 0 | 3 clock beat at which its beat 0 lies | 4 gain | 5 bass cut 0..1 | 6 filter -1 low-pass .. 1 high-pass | 7 echo send
+//    move: 8 kind | 9 start (clock beat) | 10 length | 11 argument | 12 anchor (beat of the record) | 13 changes with every new move
+//    hand on the record: 14 touch | 15 place (beat of the record)      jump: 16 new value for 3 | 17 when | 18 changes with every jump
+// co_ctl, both:   100 run | 101 tempo | 102 next tempo | 103 when | 104 id | 105-108 crossfader from, to, when, length | 109 id
+// kinds of moves: 1 roll (argument = loop in beats, 0 = getting shorter)  2 reverse  3 back-spin  4 brake  5 scratch (argument = four digits, one pattern per beat)  6 gate (argument = steps per beat)
+//
+// out1/out2 = deck A, out3/out4 = deck B (after filter and fader), out5/out6 = echo send, out7 = beat, out8 = tempo
+tri(x) { p = x - floor(x); return p < 0.5 ? 2*p : 2 - 2*p; }
+stroke(kind, x) {                                // where the hand is during a scratch, 0..1; x = beats
+	y = 0.5 - 0.5*cos(twopi*2*x);                // 1 baby: forward, back
+	if (kind == 2) { y = tri(2*x); }             // 2 chirp
+	if (kind == 3) { y = 1.3*tri(x); }           // 3 transformer: a slow drag, cut up by the fader
+	if (kind == 4) { y = tri(2*x); }             // 4 flare
+	if (kind == 5) { y = 0.35 + 0.22*sin(twopi*7*x); }                                   // 5 scribble
+	if (kind == 6) { q = x*2 - floor(x*2); y = q < 0.25 ? 2*q : (q < 0.375 ? 0.5 : (q < 0.625 ? 0.5 + 2*(q - 0.375) : 1 - (q - 0.625)/0.375)); }   // 6 tear: forward in two pushes
+	if (kind == 7) { y = tri(4*x); }             // 7 double time
+	return y;
+}
+cuts(kind, x) {                                  // what the other hand does with the fader, 0 or 1
+	g = 1;
+	if (kind == 2) { q = x*4 - floor(x*4); g = q > 0.10 && q < 0.86; }
+	if (kind == 3) { q = x*8 - floor(x*8); g = q < 0.55; }
+	if (kind == 4) { q = x*4 - floor(x*4); g = (q > 0.30 && q < 0.38) || (q > 0.62 && q < 0.70) ? 0 : 1; }
+	if (kind == 7) { q = x*8 - floor(x*8); g = q < 0.8; }
+	return g;
+}
+Buffer bufa("co_a");
+Buffer bufb("co_b");
+Buffer ctl("co_ctl");
+Buffer tap("co_tap");
+Buffer jam("jam_clock");
+
+History beat(0); History bpm(124); History runs(0); History bpmid(0); History xid(0); History xpos(0); History xfrom(0); History xto(0); History xat(0); History xlen(1); History bpmto(124); History bpmwhen(0); History bpmwait(0);
+History tick(0); History clock(0); History started(0);
+Data b0(2); Data jid(2); Data jwait(2); Data jto(2); Data jat(2);                       // start of the record on the clock, waiting jumps
+Data fk(2); Data fat(2); Data flen(2); Data farg(2); Data fpos(2); Data fid(2); Data fnk(2); Data fnat(2); Data fnlen(2); Data fnarg(2); Data fnpos(2); Data fwait(2);   // the move that runs, the move that waits
+Data hold(2); Data hp(2); Data hv(2); Data wasp(2); Data blend(2); Data oldp(2); Data oldv(2);     // hand, place of the needle, small cross-fade after a leap
+Data gl(2); Data gg(2); Data lc(2); Data cf(2); Data sd(2); Data on(2);                 // smoothed controls
+Data fs(2, 32); Data co(2, 12); Data env(2, 8);                                         // filters, coefficients, meters
+
+clock = clock + 1;
+k1 = 1 - exp(-1/(0.0012*samplerate)); k2 = 1 - exp(-1/(0.012*samplerate)); k3 = 1 - exp(-1/(0.030*samplerate));
+
+// ------------------------------------------------------------------------------------------------ the clock
+run = peek(ctl, 100); runs = runs + (run - runs)*(run > runs ? 1 - exp(-1/(0.10*samplerate)) : 1 - exp(-1/(0.28*samplerate))); runs = abs(run - runs) < 0.0008 ? run : runs;
+u0 = peek(ctl, 101); if (started < 1 && u0 > 20) { bpm = u0; started = 1; }
+id = peek(ctl, 104); if (id != bpmid) { bpmid = id; bpmto = peek(ctl, 102); bpmwhen = peek(ctl, 103); bpmwait = 1; }
+if (bpmwait > 0 && beat >= bpmwhen) { bpm = bpmto; bpmwait = 0; }                       // a new tempo on the beat
+target = max(peek(ctl, 101), 20); if (bpmwait < 1) { bpm = bpm + clamp(target - bpm, -0.6/samplerate, 0.6/samplerate); }           // otherwise it glides, 0.6 BPM per second
+beat = beat + runs*bpm/60/samplerate;
+id = peek(ctl, 109); if (id != xid) { xid = id; xfrom = peek(ctl, 105); xto = peek(ctl, 106); xat = peek(ctl, 107); xlen = peek(ctl, 108); }
+xx = clamp((beat - xat)/max(xlen, 0.002), 0, 1); xw = beat < xat ? xfrom : xfrom + (xto - xfrom)*xx; xpos = xpos + (xw - xpos)*k1;
+
+outal = 0; outar = 0; outbl = 0; outbr = 0; sendl = 0; sendr = 0;
+tick = tick >= 31 ? 0 : tick + 1;
+for (d = 0; d < 2; d += 1) {
+	b = d*40;
+	spb = peek(ctl, b + 1); off = peek(ctl, b + 2);
+	// orders
+	id = peek(ctl, b + 18); was = peek(jid, d); if (id != was) { poke(jid, id, d); u = peek(ctl, b + 16); poke(jto, u, d); u = peek(ctl, b + 17); poke(jat, u, d); poke(jwait, 1, d); }
+	id = peek(ctl, b + 13); was = peek(fid, d); if (id != was) { poke(fid, id, d); u = peek(ctl, b + 8); poke(fnk, u, d); u = peek(ctl, b + 9); poke(fnat, u, d); u = peek(ctl, b + 10); poke(fnlen, u, d); u = peek(ctl, b + 11); poke(fnarg, u, d); u = peek(ctl, b + 12); poke(fnpos, u, d); poke(fwait, 1, d); }
+	leap = 0;
+	jw = peek(jwait, d); ja = peek(jat, d); if (jw > 0 && beat >= ja) { u = peek(jto, d); poke(b0, u, d); poke(jwait, 0, d); leap = 1; }
+	fw = peek(fwait, d); fa = peek(fnat, d); if (fw > 0 && beat >= fa) { u = peek(fnk, d); poke(fk, u, d); poke(fat, fa, d); u = peek(fnlen, d); poke(flen, u, d); u = peek(fnarg, d); poke(farg, u, d); u = peek(fnpos, d); poke(fpos, u, d); poke(fwait, 0, d); leap = 1; }
+
+	// where the needle is, in beats of the record
+	base = beat - peek(b0, d); kind = peek(fk, d); x = beat - peek(fat, d); len = max(peek(flen, d), 0.001); arg = peek(farg, d); at0 = base - x; place = base; g = 1; edge = 100;
+	if (kind > 0 && x >= len) { poke(fk, 0, d); if (kind == 3 || kind == 4) { poke(on, 0, d); poke(fpos, -1000, d); } kind = 0; leap = 1; }
+	if (kind == 1) { ln = arg > 0 ? arg : (x < len*0.5 ? 0.5 : (x < len*0.75 ? 0.25 : 0.125)); m = x - floor(x/ln)*ln; place = at0 + m; edge = min(m, ln - m); }
+	if (kind == 2) { place = at0 - x; }
+	if (kind == 3) { m = 1 - x/len; place = at0 - arg*(1 - m*m*m); g = m > 0.25 ? 1 : m*4; }
+	if (kind == 4) { place = at0 + x - x*x/(2*len); }
+	sk = 0;
+	if (kind == 5) { n = floor(x); n = n - floor(n/4)*4; sk = floor(arg/(n < 1 ? 1000 : (n < 2 ? 100 : (n < 3 ? 10 : 1)))); sk = sk - floor(sk/10)*10; place = peek(fpos, d) + 0.34*stroke(sk, x); g = cuts(sk, x); }
+	if (kind == 6) { m = x*arg - floor(x*arg); g = m < 0.52 ? 1 : 0; }
+
+	// a hand on the record: it follows the mouse like a heavy disc, and lets go into the music
+	touch = peek(ctl, b + 14); h = peek(hold, d); was = peek(wasp, d);
+	if (touch > 0) {
+		if (h < 1) { poke(hold, 1, d); poke(hp, was, d); poke(hv, runs*bpm/60, d); }
+		want = peek(ctl, b + 15); p = peek(hp, d); v = peek(hv, d); w0 = 85; v = v + (w0*w0*(want - p) - 2*w0*v)/samplerate; p = p + v/samplerate; poke(hp, p, d); poke(hv, v, d); place = p; g = 1; edge = 100;
+	} else { if (h > 0) { poke(hold, 0, d); leap = 1; } }
+
+	// after a leap the old place fades out in 4 ms while the new one fades in
+	if (leap > 0) { poke(oldp, was, d); u = runs*bpm/60/samplerate; poke(oldv, u, d); poke(blend, 1, d); }
+	bl = peek(blend, d); speed = place - was; poke(wasp, place, d);
+	pos = off + place*spb; al = 0; ar = 0;
+	if (d < 1) { c2 = channels(bufa) > 1 ? 1 : 0; al = peek(bufa, pos, 0, interp="cubic"); ar = peek(bufa, pos, c2, interp="cubic"); }
+	else { c2 = channels(bufb) > 1 ? 1 : 0; al = peek(bufb, pos, 0, interp="cubic"); ar = peek(bufb, pos, c2, interp="cubic"); }
+	if (bl > 0) {
+		op = peek(oldp, d); ov = peek(oldv, d); op = op + ov; poke(oldp, op, d); ps = off + op*spb; qa = 0; qb = 0;
+		if (d < 1) { c2 = channels(bufa) > 1 ? 1 : 0; qa = peek(bufa, ps, 0, interp="linear"); qb = peek(bufa, ps, c2, interp="linear"); }
+		else { c2 = channels(bufb) > 1 ? 1 : 0; qa = peek(bufb, ps, 0, interp="linear"); qb = peek(bufb, ps, c2, interp="linear"); }
+		al = al*(1 - bl) + qa*bl; ar = ar*(1 - bl) + qb*bl; bl = max(bl - 1/(0.004*samplerate), 0); poke(blend, bl, d);
+	}
+	ew = clamp(edge*60/max(bpm, 20)/0.0025, 0, 1); al = al*ew; ar = ar*ew;             // the seams of a loop
+
+	// gain, cuts, running or not (a record that stands still is silent)
+	gate = peek(ctl, b); onn = peek(on, d); dead = peek(fpos, d); if (gate < 0.5) { poke(on, 0, d); if (dead < -999) { poke(fpos, 0, d); } onn = 0; } else { if (dead > -999) { poke(on, 1, d); onn = 1; } }
+	u = peek(gg, d); u = u + (g*onn - u)*k1; poke(gg, u, d); w = peek(gl, d); q = peek(ctl, b + 4); w = w + (q - w)*k3; poke(gl, w, d); m = clamp(abs(speed)*samplerate*60/max(bpm, 20)*6, 0, 1);
+	al = al*u*w*m; ar = ar*u*w*m;
+
+	// bass cut and filter: 24 dB per octave, fully open they do nothing
+	if (tick == d*8) {
+		u = peek(lc, d); q = peek(ctl, b + 5); u = u + (q - u)*(1 - exp(-32/(0.02*samplerate))); poke(lc, u, d); w = peek(cf, d); q = peek(ctl, b + 6); w = w + (q - w)*(1 - exp(-32/(0.03*samplerate))); poke(cf, w, d);
+		fh = max(11*pow(24, u), 11*pow(330, clamp(w, 0, 1))); fl = 20000*pow(0.0115, clamp(0 - w, 0, 1)); r1 = 1.30 - 0.75*clamp(abs(w)*4, 0, 1)*0.8;
+		t = tan(pi*min(fh, 0.4*samplerate)/samplerate); a = 1/(1 + t*(t + r1)); poke(co, a, d, 0); poke(co, t*a, d, 1); poke(co, t*t*a, d, 2); poke(co, r1, d, 3);
+		t = tan(pi*min(fl, 0.45*samplerate)/samplerate); a = 1/(1 + t*(t + r1)); poke(co, a, d, 4); poke(co, t*a, d, 5); poke(co, t*t*a, d, 6); poke(co, fl < 19000, d, 7);
+	}
+	a1 = peek(co, d, 0); a2 = peek(co, d, 1); a3 = peek(co, d, 2); r1 = peek(co, d, 3); a4 = peek(co, d, 4); a5 = peek(co, d, 5); a6 = peek(co, d, 6); lpon = peek(co, d, 7);
+	for (c = 0; c < 2; c += 1) {
+		s = c < 1 ? al : ar; o = c*16;
+		y1 = peek(fs, d, o); y2 = peek(fs, d, o + 1); u3 = s - y2; u1 = a1*y1 + a2*u3; u2 = y2 + a2*y1 + a3*u3; poke(fs, 2*u1 - y1, d, o); poke(fs, 2*u2 - y2, d, o + 1); s = s - r1*u1 - u2;
+		y1 = peek(fs, d, o + 2); y2 = peek(fs, d, o + 3); u3 = s - y2; u1 = a1*y1 + a2*u3; u2 = y2 + a2*y1 + a3*u3; poke(fs, 2*u1 - y1, d, o + 2); poke(fs, 2*u2 - y2, d, o + 3); s = s - r1*u1 - u2;
+		y1 = peek(fs, d, o + 4); y2 = peek(fs, d, o + 5); u3 = s - y2; u1 = a4*y1 + a5*u3; u2 = y2 + a5*y1 + a6*u3; poke(fs, 2*u1 - y1, d, o + 4); poke(fs, 2*u2 - y2, d, o + 5); q = u2;
+		y1 = peek(fs, d, o + 6); y2 = peek(fs, d, o + 7); u3 = q - y2; u1 = a4*y1 + a5*u3; u2 = y2 + a5*y1 + a6*u3; poke(fs, 2*u1 - y1, d, o + 6); poke(fs, 2*u2 - y2, d, o + 7); q = u2;
+		m = peek(fs, d, o + 8); m = m + (lpon - m)*k2; poke(fs, m, d, o + 8); s = s + (q - s)*m;
+		// meters: low, middle, high
+		lo = peek(fs, d, o + 9); lo = lo + (s - lo)*0.02; poke(fs, lo, d, o + 9); md = peek(fs, d, o + 10); md = md + (s - md)*0.30; poke(fs, md, d, o + 10);
+		if (c < 1) { al = s; u = peek(env, d, 0); poke(env, max(abs(lo), u*0.99982), d, 0); u = peek(env, d, 1); poke(env, max(abs(md - lo), u*0.9997), d, 1); u = peek(env, d, 2); poke(env, max(abs(s - md), u*0.9994), d, 2); } else { ar = s; }
+	}
+
+	// echo send before the fader, then the fader
+	u = peek(sd, d); q = peek(ctl, b + 7); u = u + (q - u)*k2; poke(sd, u, d); sendl = sendl + al*u; sendr = sendr + ar*u;
+	fd = d < 1 ? cos(xpos*pi/2) : sin(xpos*pi/2); al = al*fd; ar = ar*fd;
+	if (d < 1) { outal = al; outar = ar; } else { outbl = al; outbr = ar; }
+	if (tick == 3) {
+		o = 10 + d*20; poke(tap, place, o); poke(tap, base, o + 1); poke(tap, speed*samplerate*60/max(bpm, 20), o + 2); u = peek(env, d, 0); poke(tap, u, o + 3); u = peek(env, d, 1); poke(tap, u, o + 4); u = peek(env, d, 2); poke(tap, u, o + 5); poke(tap, kind, o + 6); u = peek(gg, d); poke(tap, u*fd, o + 7); poke(tap, sk, o + 8); poke(tap, x, o + 9);
+	}
+}
+out1 = outal; out2 = outar; out3 = outbl; out4 = outbr; out5 = sendl; out6 = sendr; out7 = beat; out8 = bpm;
+if (tick == 5) {
+	fb = floor(beat); poke(tap, clock - floor(clock/1000000)*1000000, 0); poke(tap, fb, 1); poke(tap, beat - fb, 2); poke(tap, bpm, 3); poke(tap, runs, 4); poke(tap, xpos, 5); poke(tap, samplerate, 6);
+	poke(jam, clock - floor(clock/1000000)*1000000, 0); poke(jam, bpm, 1); poke(jam, beat - floor(beat/4096)*4096, 2); poke(jam, runs > 0.5, 5);
+}

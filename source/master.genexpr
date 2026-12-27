@@ -1,0 +1,56 @@
+// MASTER  -  the two decks come together here: echo in time with the music, space, the riser and the impact of a collision, limiter, volume.
+// in1-in4 = decks, in5/in6 = echo send, in7 = beat, in8 = tempo.   out1/out2 = speakers, out3/out4 = before the volume (recorder)
+// co_ctl:   110 volume | 111 echo time in beats | 112 echo feedback | 113 riser: when it ends (clock beat) | 114 its length in beats | 115 its level | 116 impact: when | 117 its level
+Buffer ctl("co_ctl");
+Buffer tap("co_tap");
+Delay pl(262144); Delay pr(262144); History dt(20000); History d1(0); History d2(0); History h1(0); History h2(0); History vol(0);
+Delay z1(8192); Delay z2(8192); Delay z3(8192); Delay z4(8192); Delay z5(8192); Delay z6(8192); Delay z7(8192); Delay z8(8192);
+History l1(0); History l2(0); History l3(0); History l4(0); History l5(0); History l6(0); History l7(0); History l8(0); History g1(0); History g2(0);
+History n1(0); History n2(0); History n3(0); History n4(0); History ph(0); History ph2(0); History ia(0); History ip(0); History il(0); History hit(0); History lasthit(-1); History rl(0);
+Delay la(512); Delay lb(512); History pk(0); History gr(1); History peak(0); History lo(0); History kick(0); History slow(0); History kw(0); History c1(0); History c2(0); History tick(0);
+
+beat = in7; bpm = max(in8, 20);
+kv = 1 - exp(-1/(0.02*samplerate)); v = peek(ctl, 110); vol = vol + (v - vol)*kv;
+xl = in1 + in3; xr = in2 + in4;
+
+// ------------------------------------------------------------------------------------------------ echo, from side to side
+v = peek(ctl, 111); dt = dt + (clamp(max(v, 0.125)*60/bpm, 0.03, 2.6)*samplerate - dt)*0.00025;
+e1 = pl.read(dt); e2 = pr.read(dt); kl = 1 - exp(-twopi*4600/samplerate); kh = 1 - exp(-twopi*230/samplerate);
+d1 = d1 + (e1 - d1)*kl; d2 = d2 + (e2 - d2)*kl; h1 = h1 + (d1 - h1)*kh; h2 = h2 + (d2 - h2)*kh; fb = clamp(peek(ctl, 112), 0, 0.92);
+pl.write(in5 + tanh((d2 - h2)*fb)); pr.write(in6*0.35 + in5*0.2 + tanh((d1 - h1)*fb));
+
+// ------------------------------------------------------------------------------------------------ riser and impact: the collision itself
+re = peek(ctl, 113); rn = max(peek(ctl, 114), 0.01); rv = peek(ctl, 115); x = (beat - re + rn)/rn; up = x > 0 && x < 1 ? x : 0;
+rl = rl + ((up > 0 ? up*up*rv : 0) - rl)*(1 - exp(-1/(0.004*samplerate)));
+f = 260*pow(2, 5*up); t = tan(pi*min(f, 0.4*samplerate)/samplerate); k = 0.45; a = 1/(1 + t*(t + k)); b = t*a; c = t*b;
+u3 = noise() - n2; u1 = a*n1 + b*u3; u2 = n2 + b*n1 + c*u3; n1 = 2*u1 - n1; n2 = 2*u2 - n2; w1 = u1*k;
+u3 = noise() - n4; u1 = a*n3 + b*u3; u2 = n4 + b*n3 + c*u3; n3 = 2*u1 - n3; n4 = 2*u2 - n4; w2 = u1*k;
+ph = fract(ph + 110*pow(2, 2*up)/samplerate); ph2 = fract(ph2 + 110.7*pow(2, 2*up)/samplerate); tone = (sin(twopi*ph + 1.5*sin(twopi*ph2)))*0.10;
+sl = (w1*1.3 + tone)*rl; ss = (w2*1.3 - tone*0.7)*rl;
+hw = peek(ctl, 116); if (hw != lasthit && beat >= hw) { if (beat < hw + 1) { hit = 1; ip = 0; il = peek(ctl, 117); } lasthit = hw; }
+ia = ia + 1/samplerate; if (hit > 0) { ia = 0; hit = 0; }
+ip = fract(ip + (42 + 90*exp(-ia/0.05))/samplerate); be = il*exp(-ia/0.45)*clamp(ia/0.002, 0, 1); nb = il*exp(-ia/0.35)*clamp(ia/0.001, 0, 1); c1 = c1 + (noise() - c1)*0.55; c2 = c2 + (noise() - c2)*0.55;
+sub = tanh(1.6*sin(twopi*ip))*be*0.42; sl = sl + sub + c1*nb*0.20; ss = ss + sub + c2*nb*0.20;
+
+// ------------------------------------------------------------------------------------------------ space
+kd = 1 - exp(-twopi*4800/samplerate);
+l1 = l1 + (z1.read(1789*samplerate/44100) - l1)*kd; l2 = l2 + (z2.read(2143*samplerate/44100) - l2)*kd; l3 = l3 + (z3.read(2503*samplerate/44100) - l3)*kd; l4 = l4 + (z4.read(2897*samplerate/44100) - l4)*kd;
+l5 = l5 + (z5.read(3251*samplerate/44100) - l5)*kd; l6 = l6 + (z6.read(3613*samplerate/44100) - l6)*kd; l7 = l7 + (z7.read(4007*samplerate/44100) - l7)*kd; l8 = l8 + (z8.read(4447*samplerate/44100) - l8)*kd;
+s1 = l1 + l2; s2 = l1 - l2; s3 = l3 + l4; s4 = l3 - l4; s5 = l5 + l6; s6 = l5 - l6; s7 = l7 + l8; s8 = l7 - l8;
+q1 = s1 + s3; q2 = s2 + s4; q3 = s1 - s3; q4 = s2 - s4; q5 = s5 + s7; q6 = s6 + s8; q7 = s5 - s7; q8 = s6 - s8; fk = 0.353553*0.90;
+i1 = e1*0.35 + sl*0.5; i2 = e2*0.35 + ss*0.5; g1 = g1 + (i1 - g1)*kh; g2 = g2 + (i2 - g2)*kh; i1 = i1 - g1; i2 = i2 - g2;
+z1.write(i1 + fk*(q1 + q5)); z2.write(i2 + fk*(q2 + q6)); z3.write(i1 + fk*(q3 + q7)); z4.write(i2 + fk*(q4 + q8)); z5.write(fk*(q1 - q5) - i1); z6.write(fk*(q2 - q6) - i2); z7.write(fk*(q3 - q7) - i1); z8.write(fk*(q4 - q8) - i2);
+xl = xl + e1*0.85 + sl + 0.30*(l1 + l3 - l5 - l7); xr = xr + e2*0.85 + ss + 0.30*(l2 + l4 - l6 - l8);
+
+// ------------------------------------------------------------------------------------------------ limiter: it looks 1.5 ms ahead
+la.write(xl); lb.write(xr); 
+p = max(abs(xl), abs(xr)); 
+pk = p > pk ? p : pk*0.99985; if (pk < p) { pk = p; }
+want = pk > 0.89 ? 0.89/pk : 1; gr = want < gr ? gr + (want - gr)*(1 - exp(-1/(0.00035*samplerate))) : gr + (want - gr)*(1 - exp(-1/(0.12*samplerate)));
+yl = la.read(0.0015*samplerate)*gr; yr = lb.read(0.0015*samplerate)*gr; al = abs(yl); ar = abs(yr);
+yl = al < 0.9 ? yl : sign(yl)*(0.9 + 0.08*tanh((al - 0.9)/0.08)); yr = ar < 0.9 ? yr : sign(yr)*(0.9 + 0.08*tanh((ar - 0.9)/0.08));
+out1 = yl*vol*vol; out2 = yr*vol*vol; out3 = yl; out4 = yr;
+
+// ------------------------------------------------------------------------------------------------ for the picture: level, kick
+m = 0.5*(yl + yr); lo = lo + (m - lo)*(1 - exp(-twopi*110/samplerate)); el = abs(lo); kick = max(el, kick*exp(-1/(0.05*samplerate))); slow = slow + (kick - slow)*(1 - exp(-1/(0.4*samplerate))); peak = max(max(al, ar), peak*exp(-1/(0.15*samplerate)));
+kw = kick > slow*1.4 && kick > 0.05 ? 1 : kw*exp(-1/(0.11*samplerate)); tick = tick >= 127 ? 0 : tick + 1; if (tick == 0) { poke(tap, peak, 50); poke(tap, kw, 51); poke(tap, rl, 52); poke(tap, exp(-ia/0.4)*il, 53); poke(tap, gr, 54); }
