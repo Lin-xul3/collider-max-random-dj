@@ -1,0 +1,10 @@
+{
+    "01 Hadron.m4a":        { "title": "Hadron",        "bpm": 128, "offset": 0, "key": "Am",  "about": "ACID TECHNO",      "scratch": 161.75 },
+    "02 Boson.m4a":         { "title": "Boson",         "bpm": 124, "offset": 0, "key": "Fm",  "about": "DEEP HOUSE",       "scratch": 64 },
+    "03 Strange Quark.m4a": { "title": "Strange Quark", "bpm": 126, "offset": 0, "key": "Dm",  "about": "ROBOT ELECTRO",    "scratch": 70 },
+    "04 Antimatter.m4a":    { "title": "Antimatter",    "bpm": 128, "offset": 0, "key": "Em",  "about": "DARK TECHNO",      "scratch": 64.75 },
+    "05 Neutrino.m4a":      { "title": "Neutrino",      "bpm": 124, "offset": 0, "key": "Cm",  "about": "MELODIC TECHNO",   "scratch": 160 },
+    "06 Muon.m4a":          { "title": "Muon",          "bpm": 174, "offset": 0, "key": "Gm",  "about": "DRUM AND BASS",    "scratch": 65 },
+    "07 Charm.m4a":         { "title": "Charm",         "bpm": 118, "offset": 0, "key": "A",   "about": "DISCO, TALK BOX",  "scratch": 144 },
+    "08 Gluon.m4a":         { "title": "Gluon",         "bpm": 96,  "offset": 0, "key": "Bbm", "about": "SLOW BROKEN BEAT", "scratch": 32 }
+}
