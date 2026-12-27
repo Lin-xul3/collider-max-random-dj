@@ -1,0 +1,6 @@
+recordings/*
+!recordings/README.md
+.DS_Store
+__pycache__/
+~$*
+tools/render_crate

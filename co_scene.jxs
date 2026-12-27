@@ -1,0 +1,158 @@
+<jittershader name="co_scene">
+	<description>COLLIDER scene: two records whose grooves are the music, read by two beams that meet in the middle</description>
+	<param name="tex0" type="int" default="0" />
+	<param name="tex1" type="int" default="1" />
+	<param name="uAspect" type="float" default="1.7777" />
+	<param name="uCam" type="vec4" default="2.18 1.36 1.012 1.8" />
+	<param name="uShift" type="float" default="0.045" />
+	<param name="uTime" type="float" default="0.0" />
+	<param name="uKick" type="float" default="0.0" />
+	<param name="uLevel" type="float" default="0.0" />
+	<param name="uFlash" type="float" default="0.0" />
+	<param name="uDeckA" type="vec4" default="0.0 0.0 0.0 0.0" />
+	<param name="uDeckB" type="vec4" default="0.0 0.0 0.0 0.0" />
+	<param name="uLowA" type="vec3" default="0.0 0.0 0.0" />
+	<param name="uLowB" type="vec3" default="0.0 0.0 0.0" />
+	<param name="uSigA" type="vec4" default="0.3 0.6 0.2 0.8" />
+	<param name="uSigB" type="vec4" default="0.7 0.1 0.9 0.4" />
+	<param name="uTouch" type="vec2" default="0.0 0.0" />
+	<param name="uStep" type="float" default="0.0" />
+	<param name="modelViewProjectionMatrix" type="mat4" state="MODELVIEW_PROJECTION_MATRIX" />
+	<param name="position" type="vec3" state="POSITION" />
+	<param name="texcoord" type="vec2" state="TEXCOORD" />
+	<language name="glsl" version="1.5">
+		<bind param="tex0" program="fp" />
+		<bind param="tex1" program="fp" />
+		<bind param="uAspect" program="fp" />
+		<bind param="uCam" program="fp" />
+		<bind param="uShift" program="fp" />
+		<bind param="uTime" program="fp" />
+		<bind param="uKick" program="fp" />
+		<bind param="uLevel" program="fp" />
+		<bind param="uFlash" program="fp" />
+		<bind param="uDeckA" program="fp" />
+		<bind param="uDeckB" program="fp" />
+		<bind param="uLowA" program="fp" />
+		<bind param="uLowB" program="fp" />
+		<bind param="uSigA" program="fp" />
+		<bind param="uSigB" program="fp" />
+		<bind param="uTouch" program="fp" />
+		<bind param="uStep" program="fp" />
+		<bind param="modelViewProjectionMatrix" program="vp" />
+		<bind param="position" program="vp" />
+		<bind param="texcoord" program="vp" />
+		<program name="vp" type="vertex">
+<![CDATA[
+#version 330 core
+in vec3 position;
+in vec2 texcoord;
+out jit_PerVertex { vec2 uv; } jit_out;
+uniform mat4 modelViewProjectionMatrix;
+void main(void) {
+	gl_Position = modelViewProjectionMatrix * vec4(position, 1.0);
+	jit_out.uv = texcoord;
+}
+]]>
+		</program>
+		<program name="fp" type="fragment">
+<![CDATA[
+#version 330 core
+in jit_PerVertex { vec2 uv; } jit_in;
+layout (location = 0) out vec4 outColor;
+uniform sampler2D tex0;
+uniform sampler2D tex1;
+uniform float uAspect;
+uniform vec4 uCam;
+uniform float uShift;
+uniform float uTime;
+uniform float uKick;
+uniform float uLevel;
+uniform float uFlash;
+uniform vec4 uDeckA;
+uniform vec4 uDeckB;
+uniform vec3 uLowA;
+uniform vec3 uLowB;
+uniform vec4 uSigA;
+uniform vec4 uSigB;
+uniform vec2 uTouch;
+uniform float uStep;
+
+// tex0, tex1 = the two records: one row per turn (usually one bar), angle = place in the bar, red = bass, green = middle, blue = treble
+// uDeck = place of the needle in turns, number of turns, loudness at the mixer, speed     uLow = bass, middle, treble right now
+const float PI = 3.14159265, TAU = 6.28318531, CX = 1.17;
+const vec3 A1 = vec3(0.03, 0.16, 1.00), A2 = vec3(0.02, 0.62, 1.00), A3 = vec3(0.62, 0.93, 1.00), B1 = vec3(1.00, 0.02, 0.22), B2 = vec3(1.00, 0.20, 0.06), B3 = vec3(1.00, 0.82, 0.52), LIME = vec3(0.62, 1.00, 0.06);
+float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+vec3 bump(vec3 x, vec3 y) { return clamp(1.0 - x * x - y, 0.0, 1.0); }
+vec3 spectrum(float w) {                                     // colour of light with wavelength w in nanometres
+	if (w < 395.0 || w > 710.0) return vec3(0.0); float x = clamp((w - 400.0) / 300.0, 0.0, 1.0);
+	return bump(vec3(3.545851, 2.932253, 2.415939) * (x - vec3(0.695491, 0.492283, 0.276999)), vec3(0.023126, 0.152251, 0.526080)) + bump(vec3(3.903071, 3.211825, 3.965875) * (x - vec3(0.117489, 0.867550, 0.660779)), vec3(0.848976, 0.884452, 0.739495));
+}
+// light that falls on fine circular grooves is split into its colours, like on a compact disc
+vec3 grating(vec3 p, vec3 T, vec3 eye, vec3 lamp) {
+	vec3 L = normalize(lamp - p), V = normalize(eye - p); float u = abs(dot(L, T) + dot(V, T)), nl = clamp(L.y, 0.0, 1.0); vec3 c = vec3(0.0);
+	for (int n = 1; n <= 6; n++) c += spectrum(u * 1850.0 / float(n)) / float(n); return c * nl + vec3(1.0, 0.97, 0.92) * exp(-u * u * 1400.0) * 1.3 * nl;
+}
+vec4 record(sampler2D map, vec2 q, vec3 p, vec3 eye, vec4 D, vec3 low, vec3 c1, vec3 c2, vec3 c3, float needle, vec4 sig, float touch, float px) {
+	float r = length(q), th = atan(q.y, q.x); vec3 T = vec3(-q.y, 0.0, q.x) / max(r, 0.001); float aa = px, has = step(0.5, D.y), turn = D.x;
+	float ph = fract(turn + (th - needle) / TAU); vec3 col = vec3(0.0);
+	float ps = th - needle + turn * TAU, n = 3.0 + floor(sig.x * 5.99), n2 = 2.0 + floor(sig.y * 6.99), l1 = r - (0.205 + 0.055 * cos(n * ps) + 0.030 * sig.z * cos(n2 * ps + 1.0)), l2 = r - (0.135 + 0.045 * sig.w * cos(n * ps + PI)), s1 = length(vec2(dFdx(l1), dFdy(l1))), s2 = length(vec2(dFdx(l2), dFdy(l2)));                     // place in the bar under this point; the record turns clockwise
+	if (r < 1.0) {
+		vec3 lamp = vec3(1.9 * cos(uTime * 0.23), 2.3, 0.2 + 1.7 * sin(uTime * 0.23)), lamp2 = vec3(-1.3 * cos(uTime * 0.17 + 1.0), 1.9, -1.9), rb = grating(p, T, eye, lamp) + 0.7 * grating(p, T, eye, lamp2), fl = grating(p, T, eye, vec3(0.0, 0.5, 0.0)) * (uFlash + 0.25 * uKick * low.x);
+		float rn = has > 0.5 ? D.y : 60.0, R0 = 0.955, R1 = 0.385, u = (R0 - r) / (R0 - R1) * rn, w = fwidth((R0 - r)) / (R0 - R1) * rn;
+		if (r > 0.355 && r < 0.985) {
+			float k = floor(u - ph + 0.5), d = u - k - ph, t = k + ph, prof = mix(smoothstep(0.50, 0.50 - 0.22 - w, abs(d)), 0.62, clamp(w * 1.6 - 0.5, 0.0, 1.0));
+			vec4 g = has > 0.5 && k > -0.5 && t < rn ? texture(map, vec2(ph, (k + 0.5) / 128.0)) : vec4(0.0); float dt = t - turn, ahead = smoothstep(-0.004, 0.004, dt);
+			vec3 m = c1 * g.r * g.r * 1.35 + c2 * g.g * g.g * 1.55 + c3 * g.b * g.b * 1.25; m *= mix(0.20, 0.72, ahead);
+			float tail = (1.0 - ahead) * exp(min(dt, 0.0) * 5.0) * step(-1.2, dt); m += (c2 * 0.55 + m * 5.0) * tail * (0.25 + 1.3 * D.z);                 // what the beam has just read still glows
+			col += m * prof * (0.75 + 0.25 * D.z); float band = smoothstep(R0 + 0.012, R0, r) * smoothstep(R1 - 0.012, R1, r);
+			col += rb * (0.115 + 0.060 * (1.0 - g.a)) * mix(0.65, 1.0, prof) + fl * 0.45 * mix(0.5, 1.0, prof); col += vec3(0.0035, 0.0042, 0.0060) * (0.4 + 0.6 * prof) * band;
+			float cur = abs(r - (R0 - clamp(turn / rn, 0.0, 1.0) * (R0 - R1))); col += c3 * has * (0.10 * exp(-cur * 90.0) + 0.05 * exp(-cur * 18.0)) * (0.35 + D.z);
+		} else col += rb * 0.05;
+		col += vec3(0.55, 0.65, 0.8) * 0.06 * smoothstep(0.006 + aa, 0.0, abs(r - 0.985));
+		if (r < 0.352) {                                      // the label: a sign made from the name of the track
+			col = vec3(0.0045, 0.0055, 0.0080) + rb * 0.018; vec3 ic = mix(c2, c3, 0.35);
+			float g1 = abs(l1) / clamp(s1, 1e-5, aa * 3.0), g2 = abs(l2) / clamp(s2, 1e-5, aa * 3.0);
+			float ink = smoothstep(2.4, 0.6, g1) + 0.7 * smoothstep(2.0, 0.5, g2) + smoothstep(0.004 + aa, 0.004, abs(r - 0.335)) * 0.8 + smoothstep(0.0025 + aa, 0.0025, abs(r - 0.290)) * step(fract(ps / TAU * 48.0), 0.5) * 0.6;
+			vec2 dp = vec2(cos(ps), sin(ps)) * r; float dot1 = length(dp - 0.205 * vec2(cos(sig.z * TAU), sin(sig.z * TAU))); ink += smoothstep(0.014 + aa, 0.014, dot1) * 1.4;
+			col += ic * ink * (0.28 + 0.9 * D.z * (0.5 + low.x)) * has + ic * 0.06 * has * exp(-r * 7.0); col *= smoothstep(0.016, 0.016 + aa * 2.0, r); col += vec3(0.8) * smoothstep(0.013, 0.013 - aa * 2.0, r);
+		}
+		if (touch > 0.5) col += vec3(0.5, 0.6, 0.7) * 0.012;
+		return vec4(col, 1.0);
+	}
+	if (r < 1.062) {                                          // the rim: 64 dots, four of them are the beats
+		float a = ph * 64.0, i = floor(a), f = abs(fract(a) - 0.5) * TAU / 64.0 * r, big = step(abs(i - 16.0 * floor(i / 16.0 + 0.5)), 0.5), rr = abs(r - 1.031), sz = big > 0.5 ? 0.017 : 0.0085; float dts = length(vec2(f, rr));
+		col = vec3(0.010, 0.012, 0.016) * (0.5 + 0.5 * smoothstep(0.03, 0.0, rr)); col += mix(vec3(0.42, 0.50, 0.60) * 0.42, mix(c3, c2, 0.3) * (0.9 + 2.2 * D.z * low.x), big) * smoothstep(sz + aa, sz - aa * 0.3, dts); return vec4(col, 1.0);
+	}
+	return vec4(0.0);
+}
+void main(void) {
+	vec2 P = jit_in.uv * 2.0 - 1.0; P.y -= uShift; float cp = cos(uCam.z), sp = sin(uCam.z); vec3 eye = vec3(0.0, uCam.x, -uCam.y), f = vec3(0.0, -sp, cp), up = vec3(0.0, cp, sp), rd = f * uCam.w + vec3(1.0, 0.0, 0.0) * P.x * uAspect + up * P.y;
+	float t = -eye.y / rd.y; vec3 p = eye + rd * t, col = vec3(0.0); float ph = 1.0 / float(textureSize(tex0, 0).x); ph = fwidth(p.x) * 0.75; if (rd.y > -0.01) { outColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
+	vec2 qa = vec2(p.x + CX, p.z), qb = vec2(p.x - CX, p.z); float ra = length(qa), rb = length(qb), rc = length(p.xz); vec4 a = record(tex0, qa, p, eye, uDeckA, uLowA, A1, A2, A3, 0.0, uSigA, uTouch.x, ph), b = record(tex1, qb, p, eye, uDeckB, uLowB, B1, B2, B3, PI, uSigB, uTouch.y, ph);
+	col = a.rgb * a.a + b.rgb * b.a; float hole = 1.0 - max(a.a, b.a);
+	if (hole > 0.5) {
+		col = vec3(0.0022, 0.0027, 0.0040) * exp(-rc * 0.35);
+		col += A2 * (0.020 + 0.16 * uDeckA.z * (0.3 + uLowA.x)) * exp(-(ra - 1.06) * 5.5) + B2 * (0.020 + 0.16 * uDeckB.z * (0.3 + uLowB.x)) * exp(-(rb - 1.06) * 5.5);
+		// loudness: a ring of 120 segments around each deck, it fills from the front to the back on both sides
+		for (int d = 0; d < 2; d++) {
+			vec2 q = d == 0 ? qa : qb; float r = d == 0 ? ra : rb; if (r < 1.095 || r > 1.175) continue; float th = atan(q.x, -q.y), v = abs(th) / PI, s = v * 60.0, i = floor(s), fr = abs(fract(s) - 0.5) / 60.0 * PI * r, lv = d == 0 ? uDeckA.z : uDeckB.z; vec3 lw = d == 0 ? uLowA : uLowB; float m = clamp((lw.x * 0.55 + lw.y * 0.45) * lv * 1.05, 0.0, 1.0), on = smoothstep(i / 60.0 - 0.01, i / 60.0 + 0.02, m) * step(0.004, m), sh = smoothstep(0.018 + ph, 0.018, fr) * smoothstep(1.104, 1.104 + ph * 2.0, r) * smoothstep(1.160, 1.160 - ph * 2.0, r);
+			vec3 cc = d == 0 ? mix(A1, A3, v) : mix(B1, B3, v); col += sh * (vec3(0.010, 0.012, 0.017) + cc * on * (0.35 + 1.0 * v));
+		}
+		// layers of a detector around the point where the beams meet
+		for (int i = 0; i < 4; i++) { float R = 0.20 + 0.42 * float(i) + 0.10 * float(i * i), an = atan(p.z, p.x) / TAU * (12.0 + 8.0 * float(i)), seg = smoothstep(0.46, 0.44, abs(fract(an) - 0.5)); col += vec3(0.30, 0.38, 0.50) * 0.045 * seg * smoothstep(0.004 + ph, 0.002, abs(rc - R)); }
+	}
+	// the beams read the grooves, from the middle outwards
+	float na = CX - (0.955 - clamp(uDeckA.x / max(uDeckA.y, 1.0), 0.0, 1.0) * 0.57), nb = CX - (0.955 - clamp(uDeckB.x / max(uDeckB.y, 1.0), 0.0, 1.0) * 0.57), az = abs(p.z), wob = 0.0;
+	float ia = uDeckA.z * step(0.5, uDeckA.y), ib = uDeckB.z * step(0.5, uDeckB.y), sa = smoothstep(-na - 0.004, -na, p.x) * smoothstep(0.01, 0.0, p.x), sb = smoothstep(nb + 0.004, nb, p.x) * smoothstep(-0.01, 0.0, p.x);
+	float core = smoothstep(0.0045 + ph, 0.0045 - ph * 0.5, az) , halo = 0.30 * exp(-az * 46.0) + 0.06 * exp(-az * 10.0);
+	col += (mix(A2, vec3(1.0), 0.55) * core * 2.6 + A2 * halo * (1.0 + 1.6 * uLowA.x)) * sa * (0.10 + 1.25 * ia) + (mix(B2, vec3(1.0), 0.55) * core * 2.6 + B2 * halo * (1.0 + 1.6 * uLowB.x)) * sb * (0.10 + 1.25 * ib);
+	float ta = length(p.xz - vec2(-na, 0.0)), tb = length(p.xz - vec2(nb, 0.0)); col += (A3 * (1.4 * exp(-ta * 60.0) + 0.16 * exp(-ta * 13.0)) * (0.12 + ia * (0.5 + uLowA.x))) * step(0.5, uDeckA.y) + (B3 * (1.4 * exp(-tb * 60.0) + 0.16 * exp(-tb * 13.0)) * (0.12 + ib * (0.5 + uLowB.x))) * step(0.5, uDeckB.y);
+	// the collision point
+	float e = 0.10 + 0.55 * uKick * uLevel + 2.2 * uFlash, st = 0.0; vec2 s = vec2(p.x, p.z * 0.9); st = exp(-abs(s.x) * 34.0 - abs(s.y) * 3.6) + exp(-abs(s.y) * 34.0 - abs(s.x) * 5.0) * 0.4; vec3 mixc = (A3 * ia + B3 * ib) / max(ia + ib, 0.2);
+	col += (mix(mixc, vec3(1.0), 0.4) * (0.9 * exp(-rc * 26.0) + 0.10 * exp(-rc * 6.0) + 0.5 * st) + LIME * uFlash * (0.8 * exp(-rc * 9.0) + 0.10 * exp(-rc * 1.6))) * e;
+	outColor = vec4(max(col, 0.0), 1.0);
+}
+]]>
+		</program>
+	</language>
+</jittershader>
